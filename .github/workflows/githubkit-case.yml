@@ -1,0 +1,63 @@
+name: Validate GitHubKit repository case
+on:
+  push:
+    branches: ['checks/githubkit-repro']
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: plugins/misc/GitHubKit
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 8884e936b936e860c37adb6818f8eb8ca32fb5cf
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - name: Install the released SDK and plugin requirements
+        run: |
+          python --version
+          uname -m
+          python -m pip install -q 'https://files.pythonhosted.org/packages/f2/c7/c870377771cbe27e047b19778b5f249b15efef52409358901af94d13e6c0/langbot_plugin-0.7.4-py3-none-any.whl#sha256=596ecd776c13efa6f6cfe178463dc4a967653238548c9569195cdbb5aa47506e' -r requirements.txt pytest pytest-asyncio
+      - name: Replay one chat with the unmodified plugin and its own fake Host
+        run: |
+          python - <<'PY'
+          import asyncio
+          import sys
+          sys.path.insert(0, "tests")
+          import test_installation_scoped_poller as kit
+
+          async def demo():
+              host = kit.FakeHost()
+              plugin = kit._plugin(host)
+              seen = []
+              kit._stub_get(plugin, seen)
+              with kit.bind_invocation(host, config=kit.CONFIG_A, binding=kit._binding("demo")):
+                  a, b = "langbot-app/LangBot", "LANGBOT-APP/langbot"
+                  print("!gh sub", a)
+                  print(await kit._subscribe(plugin, a, "chat"))
+                  print("!gh sub", b)
+                  print(await kit._subscribe(plugin, b, "chat"))
+                  print("!gh subs")
+                  print(await plugin.list_subscriptions("chat"))
+                  scope = kit.plugin_main.installation_scope(kit._binding("demo"))
+                  keys = list(await plugin._load_subs(scope))
+                  print("Stored keys:", keys)
+                  print("!gh unsub LangBot-App/LANGBOT")
+                  print(await plugin.unsubscribe("LangBot-App/LANGBOT", "chat"))
+                  print("!gh subs")
+                  print(await plugin.list_subscriptions("chat"))
+                  remaining = list(await plugin._load_subs(scope))
+                  print("Remaining keys:", remaining)
+                  assert keys == remaining == [a, b]
+              await plugin.destroy()
+
+          asyncio.run(demo())
+          PY
+      - name: Run upstream plugin tests
+        run: python -m pytest tests -q -p no:cacheprovider
