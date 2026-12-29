@@ -1,0 +1,99 @@
+name: Validate GitHubKit repository case
+on:
+  push:
+    branches: ['checks/githubkit-fix']
+permissions:
+  contents: read
+jobs:
+  githubkit:
+    strategy:
+      fail-fast: false
+      matrix:
+        sdk: [released, checkout]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: plugins/misc/GitHubKit
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 8862ea279a23d484454caae87febb7e64e0d2995
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - name: Install SDK and plugin requirements
+        run: |
+          python --version
+          uname -m
+          sdk='https://files.pythonhosted.org/packages/f2/c7/c870377771cbe27e047b19778b5f249b15efef52409358901af94d13e6c0/langbot_plugin-0.7.4-py3-none-any.whl#sha256=596ecd776c13efa6f6cfe178463dc4a967653238548c9569195cdbb5aa47506e'
+          if [ "${{ matrix.sdk }}" = "checkout" ]; then sdk="$GITHUB_WORKSPACE/sdk"; fi
+          python -m pip install -q "$sdk" -r requirements.txt pytest pytest-asyncio
+          python -c 'import importlib.metadata as m; print("SDK:",m.version("langbot-plugin"))'
+      - name: Confirm the three new regressions fail on upstream
+        run: |
+          git restore --source=HEAD^ -- main.py
+          rc=0
+          python -m pytest tests/test_installation_scoped_poller.py -q -k repository_case -p no:cacheprovider > /tmp/red.log 2>&1 || rc=$?
+          cat /tmp/red.log
+          test "$rc" = 1
+          grep -q '3 failed' /tmp/red.log
+          git restore --source=HEAD -- main.py
+          git diff --exit-code
+      - name: Replay one chat with the fixed plugin and its own fake Host
+        run: |
+          python - <<'PY'
+          import asyncio
+          import sys
+          sys.path.insert(0, "tests")
+          import test_installation_scoped_poller as kit
+
+          async def demo():
+              host = kit.FakeHost()
+              plugin = kit._plugin(host)
+              seen = []
+              kit._stub_get(plugin, seen)
+              with kit.bind_invocation(host, config=kit.CONFIG_A, binding=kit._binding("demo")):
+                  a, b = "langbot-app/LangBot", "LANGBOT-APP/langbot"
+                  print("!gh sub", a)
+                  print(await kit._subscribe(plugin, a, "chat"))
+                  print("!gh sub", b)
+                  print(await kit._subscribe(plugin, b, "chat"))
+                  print("!gh subs")
+                  print(await plugin.list_subscriptions("chat"))
+                  scope = kit.plugin_main.installation_scope(kit._binding("demo"))
+                  keys = list(await plugin._load_subs(scope))
+                  print("Stored keys:", keys)
+                  print("!gh unsub LangBot-App/LANGBOT")
+                  print(await plugin.unsubscribe("LangBot-App/LANGBOT", "chat"))
+                  print("!gh subs")
+                  print(await plugin.list_subscriptions("chat"))
+                  remaining = list(await plugin._load_subs(scope))
+                  print("Remaining keys:", remaining)
+                  assert len(keys) == 1 and remaining == []
+              await plugin.destroy()
+
+          asyncio.run(demo())
+          PY
+      - name: Run the full GitHubKit test suite
+        run: python -m pytest tests -q -p no:cacheprovider
+  catalog:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 8862ea279a23d484454caae87febb7e64e0d2995
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - run: |
+          git diff --check HEAD^ HEAD
+          python -m pip install -q pyyaml
+          python tools/ci_core_tests.py suggest --paths plugins/misc/GitHubKit/main.py plugins/misc/GitHubKit/tests/test_installation_scoped_poller.py
+          python plugins/scripts/check_catalog.py
+          python plugins/scripts/test_repository.py
